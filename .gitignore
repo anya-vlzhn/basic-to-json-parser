@@ -1,0 +1,12 @@
+# Игнорировать папку сборки
+build/
+cmake-build-debug/
+cmake-build-release/
+
+# Игнорировать сгенерированные JSON (результаты работы)
+output.json
+*.json
+
+# Игнорировать файлы среды разработки (.vscode, .idea и т.д.)
+.vscode/
+.idea/
