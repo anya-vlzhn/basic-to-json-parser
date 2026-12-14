@@ -2,6 +2,8 @@
 #include <fstream>
 #include <iostream>
 #include <string>
+#include <vector>
+#include <cctype>
 #include <unordered_map>
 
 #include <nlohmann/json.hpp>
@@ -22,6 +24,25 @@ bool isAlphaNumeric(char c) {
     return isDigit(c) || (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z');
 }
 
+std::string trim(const std::string& s) {
+    std::size_t a = s.find_first_not_of(" \t\r\n");
+    if (a == std::string::npos) return "";
+    std::size_t b = s.find_last_not_of(" \t\r\n");
+    return s.substr(a, b - a + 1);
+}
+
+std::string toUpper(std::string s) {
+    for (char& c : s) c = (char)std::toupper((unsigned char)c);
+    return s;
+}
+
+bool startsWithWord(const std::string& s, const std::string& word) {
+    std::string u = toUpper(s);
+    std::string w = toUpper(word);
+    if (u.rfind(w, 0) != 0) return false;
+    return s.size() == w.size() || !isAlphaNumeric(s[w.size()]);
+}
+
 void spaces() {
     while (pos < text.size() &&
            (text[pos] == ' ' || text[pos] == '\n' || text[pos] == '\r' ||
@@ -30,16 +51,31 @@ void spaces() {
 }
 
 std::string typeOf(const json& value) {
-    if (value.contains("result-type")) return value["result-type"];
-    if (value["type"] == "variable") return variables[value["name"]];
-    return value["constant-type"];
+    if (!value.is_object()) return "unknown";
+    if (value.contains("result-type") && value["result-type"].is_string())
+        return value["result-type"].get<std::string>();
+    if (value.contains("type") && value["type"] == "variable-reference") {
+        if (value.contains("variable-type") && value["variable-type"].is_string()) {
+            std::string t = value["variable-type"].get<std::string>();
+            if (t != "unknown" && !t.empty()) return t;
+        }
+        if (value.contains("variable-name") && value["variable-name"].is_string()) {
+            auto it = variables.find(value["variable-name"].get<std::string>());
+            if (it != variables.end()) return it->second;
+        }
+    }
+    if (value.contains("constant-type") && value["constant-type"].is_string())
+        return value["constant-type"].get<std::string>();
+    return "unknown";
 }
 
-bool isWordOperator(const std::string& op) {
+bool isWordOperator(const std::string& opIn) {
+    std::string op = opIn;
+    for (char& c : op) c = (char)std::toupper((unsigned char)c);
     if (pos + op.size() > text.size()) return false;
     for (std::size_t i = 0; i < op.size(); ++i) {
         char c = text[pos + i];
-        if (c >= 'a' && c <= 'z') c -= 'a' - 'A';
+        if (c >= 'a' && c <= 'z') c = char(c - 'a' + 'A');
         if (c != op[i]) return false;
     }
     std::size_t end = pos + op.size();
@@ -53,6 +89,7 @@ bool consumeIncrementOperator(std::string& op) {
     if (text[pos] != '+' && text[pos] != '-') return false;
     op = text.substr(pos, 2);
     pos += 2;
+    spaces();
     return true;
 }
 
@@ -96,6 +133,14 @@ json expression() {
 json makeBinaryOperation(const std::string& op, const json& left,
                          const json& right) {
     std::string nodeType;
+    if (op == "+" && (typeOf(left) == "string" || typeOf(right) == "string")) {
+    return {
+        {"type", "string-concatenation"},
+        {"result-type", "string"},
+        {"left", left},
+        {"right", right}
+    };
+}
     if (op == "+") nodeType = "sum";
     else if (op == "-") nodeType = "difference";
     else if (op == "*") nodeType = "product";
@@ -132,7 +177,7 @@ json makeBinaryOperation(const std::string& op, const json& left,
     } else if (op == ">>>" || op == "SHRLOG") {
         nodeType = "logic-bitwise-shift-right";
     } else {
-        nodeType = "difference";
+        nodeType = "unknown";
     }
 
     std::string leftType = typeOf(left);
@@ -151,12 +196,14 @@ json makeBinaryOperation(const std::string& op, const json& left,
     std::string resultType = comparison || nodeType == "logical-and" ||
                                      nodeType == "logical-or"
                                  ? "boolean"
-                                 : (bitwise || op == "\\" || op == "DIV" ||
-                                            op == "MOD"
+                                 : (bitwise 
                                         ? "int"
-                                        : (op == "/" || leftType == "real" ||
-                                                   rightType == "real"
-                                               ? "real" : "integer"));
+                                        : (op == "\\" || op == "DIV" ||
+                                            op == "MOD"
+                                                ? "integer"
+                                                : (op == "/" || leftType == "real" ||
+                                                    rightType == "real"
+                                                    ? "real" : "integer")));
 
     if (nodeType == "bitwise-shift-left" ||
         nodeType == "arithmetic-bitwise-shift-right" ||
@@ -188,7 +235,7 @@ json primaryExpression() {
     spaces();
     
     if (pos < text.size() && text[pos] == ')' && 
-       (potentialType == "int" || potentialType == "real" || 
+       (potentialType == "int" || potentialType == "integer" || potentialType == "real" || 
         potentialType == "boolean" || potentialType == "string")) {
         ++pos; 
         spaces();
@@ -216,12 +263,12 @@ json primaryExpression() {
     if (text[pos] == '"') {
         std::size_t start = ++pos;
         while (pos < text.size() && text[pos] != '"') ++pos;
-        std::string value = text.substr(start, pos - start);
-        if (pos < text.size()) ++pos;
-        return {{"type", "literal-constant"}, {"constant-type", "string"},
-                {"constant-value", value}};
+        if (pos >= text.size()) return json();
+            std::string value = text.substr(start, pos - start);
+            ++pos;
+            return { {"type", "literal-constant"}, {"constant-type", "string"}, 
+                    {"constant-value", value} };
     }
-
     if (isDigit(text[pos]) || text[pos] == '.' ||
         (text[pos] == '-' && pos + 1 < text.size() &&
          (isDigit(text[pos + 1]) || text[pos + 1] == '.'))) {
@@ -243,7 +290,18 @@ json primaryExpression() {
            (isAlphaNumeric(text[pos]) || text[pos] == '_'))
         ++pos;
     std::string name = text.substr(start, pos - start);
-    return {{"type", "variable"}, {"name", name}};
+    if (name.empty()) return json();
+
+    std::string varType = "unknown";
+    auto it = variables.find(name);
+    if (it != variables.end()) varType = it->second;
+
+    return {
+        {"type", "variable-reference"},
+        {"variable-name", name},
+        {"variable-type", varType},
+        {"variable-usage", "rvalue"}
+    };
 }
 
 json postfixExpression() {
@@ -261,7 +319,7 @@ json postfixExpression() {
                     args.push_back(expression());
                     spaces();
                     if (pos < text.size() && text[pos] == ',') {
-                        ++pos; // пропускаем ','
+                        ++pos;
                         spaces();
                     } else {
                         break;
@@ -271,8 +329,8 @@ json postfixExpression() {
             if (pos < text.size() && text[pos] == ')') ++pos;
             
             std::string funcName = "unknown";
-            if (value.contains("name") && value["name"].is_string()) {
-                funcName = value["name"].get<std::string>();
+            if (value.contains("variable-name") && value["variable-name"].is_string()) {
+                funcName = value["variable-name"].get<std::string>();
             }
             
             value = {
@@ -280,6 +338,28 @@ json postfixExpression() {
                 {"function-name", funcName},
                 {"result-type", "unknown"},
                 {"arguments", args}
+            };
+        }
+        else if (pos < text.size() && text[pos] == '[') {
+            ++pos;
+            spaces();
+            json indices = json::array();
+            while (pos < text.size() && text[pos] != ']') {
+                indices.push_back(expression());
+                spaces();
+                if (pos < text.size() && text[pos] == ',') {
+                    ++pos;
+                    spaces();
+                } else {
+                    break;
+                }
+            }
+            if (pos < text.size() && text[pos] == ']') ++pos;
+            value = {
+                {"type", "index"},
+                {"array-expression", value},
+                {"result-type", "unknown"},
+                {"indices", indices}
             };
         }
         else {
@@ -299,7 +379,7 @@ json postfixExpression() {
 }
 
 json powerExpression() {
-    json left = postfixExpression();
+    json left = unaryExpression();
     spaces();
     if (pos < text.size() && text[pos] == '^') {
         ++pos;
@@ -335,23 +415,46 @@ json unaryExpression() {
                 {"result-type", nodeType == "logical-not" ? "boolean" : "int"},
                 {"argument", argument}};
     }
+    spaces();
+    if (pos < text.size() && (text[pos] == '-' || text[pos] == '+')) {
+        char sign = text[pos++];
+        spaces();
+        json operand = unaryExpression();
+        if (sign == '+') return operand;
+        json zero = {
+            {"type", "literal-constant"},
+            {"constant-type", "integer"},
+            {"constant-value", 0}
+        };
+    return makeBinaryOperation("-", zero, operand);
+}
+
+return pointerExpression();
     return pointerExpression();
 }
 
 json multiplicativeExpression() {
-    json left = unaryExpression();
+    json left = powerExpression();
     while (true) {
         spaces();
         std::string op;
         if (pos < text.size() &&
             (text[pos] == '*' || text[pos] == '/' || text[pos] == '\\')) {
+            if (pos + 1 < text.size() && text[pos + 1] == '=')
+                break;
             op.assign(1, text[pos++]);
-        } else if (isWordOperator("MOD")) {
+        }
+        else if (isWordOperator("MOD")) {
+            if (pos + 3 < text.size() && text[pos + 3] == '=')
+                break;
             op = "MOD";
-            pos += op.size();
-        } else if (isWordOperator("DIV")) {
+            pos += 3;
+        }
+        else if (isWordOperator("DIV")) {
+            if (pos + 3 < text.size() && text[pos + 3] == '=')
+                break;
             op = "DIV";
-            pos += op.size();
+            pos += 3;
         } else {
             break;
         }
@@ -366,6 +469,8 @@ json additiveExpression() {
     while (true) {
         spaces();
         if (pos >= text.size() || (text[pos] != '+' && text[pos] != '-'))
+            break;
+        if (pos + 1 < text.size() && text[pos + 1] == '=')
             break;
         std::string op(1, text[pos++]);
         json right = multiplicativeExpression();
@@ -402,6 +507,8 @@ json shiftExpression() {
         } else {
             break;
         }
+        if (pos + consumed < text.size() && text[pos + consumed] == '=')
+             break;
         pos += consumed;
         json right = additiveExpression();
         left = makeBinaryOperation(op, left, right);
@@ -440,7 +547,12 @@ json equalityExpression() {
         if (text.compare(pos, 2, "==") == 0) op = "==";
         else if (text.compare(pos, 2, "!=") == 0 ||
                  text.compare(pos, 2, "<>") == 0) op = text.substr(pos, 2);
-        else if (pos < text.size() && text[pos] == '=') op = "=";
+        else if (pos < text.size() && text[pos] == '=' &&
+         !(pos > 0 && (text[pos - 1] == '+' || text[pos - 1] == '-' ||
+                       text[pos - 1] == '*' || text[pos - 1] == '/' ||
+                       text[pos - 1] == '&' || text[pos - 1] == '|' ||
+                       text[pos - 1] == '^' ||
+                       text[pos - 1] == '<' || text[pos - 1] == '>'))) op = "=";
         else break;
         pos += op.size();
         json right = relationalExpression();
@@ -454,7 +566,8 @@ json bitwiseAndExpression() {
     while (true) {
         spaces();
         if (pos >= text.size() || text[pos] != '&' ||
-            (pos + 1 < text.size() && text[pos + 1] == '&'))
+            (pos + 1 < text.size() && text[pos + 1] == '&') ||
+            (pos + 1 < text.size() && text[pos + 1] == '='))
             break;
         ++pos;
         json right = equalityExpression();
@@ -468,6 +581,7 @@ json bitwiseXorExpression() {
     while (true) {
         spaces();
         if (!isWordOperator("XOR")) break;
+        if (pos + 3 < text.size() && text[pos + 3] == '=') break;
         pos += 3;
         json right = bitwiseAndExpression();
         left = makeBinaryOperation("XOR", left, right);
@@ -646,95 +760,259 @@ std::string getCurrentLine() {
     return "";
 }
 
-json statement() {
-    std::string line = getCurrentLine();
-    spaces();
-    
-    if (line.substr(0, 2) == "IF") {
-        return parseIfStatement();
-    }
-    else if (line.substr(0, 5) == "WHILE") {
-        return parseWhileStatement();
-    }
-    else {
-        std::size_t equalsPos = line.find('=');
-        if (equalsPos != std::string::npos && 
-           (equalsPos + 1 >= line.size() || line[equalsPos + 1] != '=')) {
-            
-            std::string varName = line.substr(0, equalsPos);
-            std::size_t first = varName.find_first_not_of(" \t");
-            if (first != std::string::npos) {
-                std::size_t last = varName.find_last_not_of(" \t");
-                varName = varName.substr(first, (last - first + 1));
-            } else {
-                varName = "";
-            }
+json parseSimpleStatement(const std::string& src) {
+    std::string s = trim(src);
+    if (s.empty()) return json();
 
-            if (varName.substr(0, 3) == "LET") {
-                varName = varName.substr(3);
-                first = varName.find_first_not_of(" \t");
-                if (first != std::string::npos) varName = varName.substr(first);
-                else varName = "";
+    static const std::vector<std::string> assignOps = {
+        "»>=", "«=", "»=",
+        "+=", "-=", "*=", "/=", "\\=", "^=", "&=", "|=",
+        "MOD=", "DIV=", "SHL=", "SHR=", "SAR=", "SHRLOG=", "AND=", "OR=", "XOR=",
+        "="
+    };
+
+    std::size_t assignPos = std::string::npos;
+    std::string assignOp;
+    bool inString = false;
+
+    for (std::size_t i = 0; i < s.size(); ++i) {
+        if (s[i] == '"') { inString = !inString; continue; }
+        if (inString) continue;
+
+        for (const std::string& op : assignOps) {
+            if (s.compare(i, op.size(), op) != 0) continue;
+
+            if (op == "=") {
+                if (i + 1 < s.size() && s[i + 1] == '=') break;
+                if (i > 0 && (s[i - 1] == '!' || s[i - 1] == '<' ||
+                              s[i - 1] == '>' || s[i - 1] == '=')) break;
             }
-            
-            text = line.substr(equalsPos + 1);
-            first = text.find_first_not_of(" \t");
-            if (first != std::string::npos) {
-                text = text.substr(first); 
-            } else {
-                text = "";
-            }
-            pos = 0;
-            json expr = expression();
-            currLine++;
-            return {
-                {"type", "assignment"},
-                {"assignment-type", typeOf(expr)},
-                {"variable", varName},
-                {"expression", expr}
-            };
-        } 
-        else {
-            text = line;
-            std::size_t first = text.find_first_not_of(" \t");
-            if (first != std::string::npos) text = text.substr(first);
-            pos = 0;
-            json expr = expression();
-            currLine++;
-            return {
-                {"type", "expression-statement"},
-                {"expression", expr}
-            };
+            assignPos = i;
+            assignOp = op;
+            break;
         }
+        if (assignPos != std::string::npos) break;
     }
+
+    if (assignPos == std::string::npos) {
+        text = s;
+        pos = 0;
+        json expr = expression();
+        if (expr.is_null()) return json();
+        return {
+            {"type", "expression-statement"},
+            {"expression", expr}
+        };
+    }
+
+    std::string varName = trim(s.substr(0, assignPos));
+    if (startsWithWord(varName, "LET")) {
+        varName = trim(varName.substr(3));
+    }
+
+    text = trim(s.substr(assignPos + assignOp.size()));
+    pos = 0;
+    json expr = expression();
+    std::string exprType = typeOf(expr);
+    variables[varName] = exprType;
+
+    std::string assignType = "assignment";
+    if (assignOp == "+=") assignType = "assignment-sum";
+    else if (assignOp == "-=") assignType = "assignment-difference";
+    else if (assignOp == "*=") assignType = "assignment-product";
+    else if (assignOp == "/=") assignType = "assignment-quotient";
+    else if (assignOp == "\\=" || assignOp == "DIV=") assignType = "assignment-integer-quotient";
+    else if (assignOp == "MOD=") assignType = "assignment-modulo";
+    else if (assignOp == "^=") assignType = "assignment-power";
+    else if (assignOp == "&=" || assignOp == "AND=") assignType = "assignment-bitwise-and";
+    else if (assignOp == "|=" || assignOp == "OR=") assignType = "assignment-bitwise-or";
+    else if (assignOp == "XOR=") assignType = "assignment-bitwise-xor";
+    else if (assignOp == "«=" || assignOp == "SHL=") assignType = "assignment-bitwise-shift-left";
+    else if (assignOp == "»=" || assignOp == "SHR=" || assignOp == "SAR=")
+        assignType = "assignment-arithmetic-bitwise-shift-right";
+    else if (assignOp == "»>=" || assignOp == "SHRLOG=")
+        assignType = "assignment-logic-bitwise-shift-right";
+
+    return {
+        {"type", assignType},
+        {"assignment-type", exprType},
+        {"variable", varName},
+        {"expression", expr}
+    };
 }
 
+json statement() {
+    std::string line = getCurrentLine();
+    std::string trimmed = trim(line);
+
+    if (startsWithWord(trimmed, "IF")) {
+        return parseIfStatement();
+    }
+    if (startsWithWord(trimmed, "WHILE")) {
+        return parseWhileStatement();
+    }
+
+    static const std::vector<std::string> assignOps = {
+        "»>=", "«=", "»=",
+        "+=", "-=", "*=", "/=", "\\=", "^=", "&=", "|=",
+        "MOD=", "DIV=", "SHL=", "SHR=", "SAR=", "SHRLOG=", "AND=", "OR=", "XOR=",
+        "="
+    };
+
+    std::size_t assignPos = std::string::npos;
+    std::string assignOp;
+    bool inString = false;
+
+    for (std::size_t i = 0; i < trimmed.size(); ++i) {
+        if (trimmed[i] == '"') { inString = !inString; continue; }
+        if (inString) continue;
+
+        for (const std::string& op : assignOps) {
+            if (trimmed.compare(i, op.size(), op) != 0) continue;
+
+            if (op == "=") {
+                if (i + 1 < trimmed.size() && trimmed[i + 1] == '=') break;
+                if (i > 0 && (trimmed[i - 1] == '!' || trimmed[i - 1] == '<' ||
+                              trimmed[i - 1] == '>' || trimmed[i - 1] == '=')) break;
+            }
+            assignPos = i;
+            assignOp = op;
+            break;
+        }
+        if (assignPos != std::string::npos) break;
+    }
+
+    if (assignPos == std::string::npos) {
+        text = trimmed;
+        pos = 0;
+        json expr = expression();
+        if (expr.is_null() || expr.empty()){
+        currLine++;
+        return json();
+    }
+        currLine++;
+        return {
+            {"type", "expression-statement"},
+            {"expression", expr}
+        };
+    }
+
+    std::string varName = trim(trimmed.substr(0, assignPos));
+    if (startsWithWord(varName, "LET")) {
+        varName = trim(varName.substr(3));
+    }
+
+    text = trim(trimmed.substr(assignPos + assignOp.size()));
+    pos = 0;
+    json expr = expression();
+    if (expr.is_null() || expr.empty()){
+        currLine++;
+        return json();
+    }
+    currLine++;
+    std::string exprType = typeOf(expr);
+    variables[varName] = exprType;
+
+    std::string assignType = "assignment";
+    if (assignOp == "+=") assignType = "assignment-sum";
+    else if (assignOp == "-=") assignType = "assignment-difference";
+    else if (assignOp == "*=") assignType = "assignment-product";
+    else if (assignOp == "/=") assignType = "assignment-quotient";
+    else if (assignOp == "\\=" || assignOp == "DIV=") assignType = "assignment-integer-quotient";
+    else if (assignOp == "MOD=") assignType = "assignment-modulo";
+    else if (assignOp == "^=") assignType = "assignment-power";
+    else if (assignOp == "&=" || assignOp == "AND=") assignType = "assignment-bitwise-and";
+    else if (assignOp == "|=" || assignOp == "OR=") assignType = "assignment-bitwise-or";
+    else if (assignOp == "XOR=") assignType = "assignment-bitwise-xor";
+    else if (assignOp == "«=" || assignOp == "SHL=") assignType = "assignment-bitwise-shift-left";
+    else if (assignOp == "»=" || assignOp == "SHR=" || assignOp == "SAR=")
+        assignType = "assignment-arithmetic-bitwise-shift-right";
+    else if (assignOp == "»>=" || assignOp == "SHRLOG=")
+        assignType = "assignment-logic-bitwise-shift-right";
+
+    return {
+        {"type", assignType},
+        {"assignment-type", exprType},
+        {"variable", varName},
+        {"expression", expr}
+    };
+}
 
 json parseIfStatement() {
-    std::string line = getCurrentLine();
-    
-    // 1. Парсим условие
-    std::string conditionStr = line.substr(2, line.find("THEN") - 2);
-    text = conditionStr; pos = 0;
+    std::string line = trim(getCurrentLine());
+    std::size_t thenPos = std::string::npos;
+    bool inStr = false;
+    for (std::size_t i = 2; i + 4 <= line.size(); ++i) {
+        if (line[i] == '"') { inStr = !inStr; continue; }
+        if (inStr) continue;
+        if (toUpper(line.substr(i, 4)) == "THEN" &&
+            (i + 4 == line.size() || !isAlphaNumeric(line[i + 4]))) {
+            thenPos = i;
+            break;
+        }
+    }
+    if (thenPos == std::string::npos) return json();
+
+    std::string conditionStr = trim(line.substr(2, thenPos - 2));
+    std::string restAfterThen = trim(line.substr(thenPos + 4));
+
+    text = conditionStr;
+    pos = 0;
     json condition = expression();
-    
+
     json ifTrueBlock = json::array();
     json ifFalseBlock = json::array();
+
+    if (!restAfterThen.empty()) {
+        std::string upperRest = toUpper(restAfterThen);
+        std::size_t elsePos = std::string::npos;
+        inStr = false;
+        for (std::size_t i = 0; i + 4 <= restAfterThen.size(); ++i) {
+            if (restAfterThen[i] == '"') { inStr = !inStr; continue; }
+            if (inStr) continue;
+            if (upperRest.compare(i, 4, "ELSE") == 0 &&
+                (i + 4 == restAfterThen.size() || !isAlphaNumeric(restAfterThen[i + 4]))) {
+                elsePos = i;
+                break;
+            }
+        }
+
+        std::string thenPart = trim(elsePos == std::string::npos
+                                    ? restAfterThen : restAfterThen.substr(0, elsePos));
+        if (!thenPart.empty()) {
+            json thenStmt = parseSimpleStatement(thenPart);
+            if (!thenStmt.is_null()) ifTrueBlock.push_back(thenStmt);
+        }
+        if (elsePos != std::string::npos) {
+            std::string elsePart = trim(restAfterThen.substr(elsePos + 4));
+            if (!elsePart.empty()) {
+                json elseStmt = parseSimpleStatement(elsePart);
+                if (!elseStmt.is_null()) ifFalseBlock.push_back(elseStmt);
+            }
+        }
+        currLine++;
+        return {
+            {"type", "conditional-statement"},
+            {"condition", condition},
+            {"if-true", {{"type", "compound-statement"}, {"statements", ifTrueBlock}}},
+            {"if-false", {{"type", "compound-statement"}, {"statements", ifFalseBlock}}}
+        };
+    }
+
     bool inElse = false;
-    
     currLine++;
-    
     while (currLine < lines.size()) {
-        std::string currStr = getCurrentLine();
-        
-        if (currStr == "ELSE") { inElse = true; currLine++; continue; }
-        if (currStr == "ENDIF" || currStr == "END IF") { currLine++; break; }
-        
-        json innerStmt = statement(); 
-        
+        std::string currStr = trim(getCurrentLine());
+        std::string currUpper = toUpper(currStr);
+
+        if (currUpper == "ELSE") { inElse = true; currLine++; continue; }
+        if (currUpper == "ENDIF" || currUpper == "END IF") { currLine++; break; }
+
+        json innerStmt = statement();
         if (inElse) ifFalseBlock.push_back(innerStmt);
         else ifTrueBlock.push_back(innerStmt);
-    } 
+    }
+
     return {
         {"type", "conditional-statement"},
         {"condition", condition},
@@ -744,21 +1022,38 @@ json parseIfStatement() {
 }
 
 json parseWhileStatement() {
-    std::string line = getCurrentLine();
-    std::string conditionStr = line.substr(5);
-    text = conditionStr; pos = 0;
+    std::string line = trim(getCurrentLine());
+    std::string rest = trim(line.substr(5));
+    std::string upperRest = toUpper(rest);
+    if (upperRest.size() >= 2 && upperRest.substr(upperRest.size() - 2) == "DO") {
+        rest = trim(rest.substr(0, rest.size() - 2));
+    }
+
+    text = rest;
+    pos = 0;
     json condition = expression();
-    
+
+    if (condition.is_null() || condition.empty()){
+        currLine++;
+        return json();
+    }
     json loopBody = json::array();
     currLine++;
-    
+
     while (currLine < lines.size()) {
-        std::string currStr = getCurrentLine();
-        
-        if (currStr == "WEND" || currStr == "END WHILE") { currLine++; break; }
-        json innerStmt = statement(); 
+        std::string currStr = trim(getCurrentLine());
+        std::string currUpper = toUpper(currStr);
+
+        if (currUpper == "WEND" || currUpper == "END WHILE" ||
+            currUpper == "ENDWHILE" || currUpper == "LOOP") {
+            currLine++;
+            break;
+        }
+
+        json innerStmt = statement();
         loopBody.push_back(innerStmt);
     }
+
     return {
         {"type", "loop-statement"},
         {"begin-condition", condition},
@@ -767,37 +1062,49 @@ json parseWhileStatement() {
 }
 
 int main(int argc, char* argv[]) {
-    if (argc < 2) {
-        std::cerr << "Usage: basic2json <input.bas>\n";
-        return 1;
-    }
+    if (argc < 2) return 1;
 
     std::ifstream input(argv[1]);
     std::string line;
     while (std::getline(input, line)) {
-        line.erase(0, line.find_first_not_of(" \t\r\n"));
-        line.erase(line.find_last_not_of(" \t\r\n") + 1);
+        std::size_t first = line.find_first_not_of(" \t\r\n");
+        if (first == std::string::npos) continue;
+        std::size_t last = line.find_last_not_of(" \t\r\n");
+        line = line.substr(first, last - first + 1);
 
-        if (line.empty() || line[0] == '\'') 
-            continue;
-        if (isdigit(line[0])) {
-            std::size_t space_pos = line.find(' ');
-            if (space_pos != std::string::npos) {
-                line = line.substr(space_pos);
-                line.erase(0, line.find_first_not_of(" \t"));
-            }
+        if (line.empty() || line[0] == '\'') continue;
+
+        if (isDigit(line[0])) {
+            std::size_t sp = line.find_first_of(" \t");
+            if (sp == std::string::npos) continue;
+            line = line.substr(sp);
+            std::size_t f2 = line.find_first_not_of(" \t");
+            if (f2 == std::string::npos) continue;
+            line = line.substr(f2);
         }
+
         lines.push_back(line);
     }
 
+    currLine = 0;
+    pos = 0;
+    variables.clear();
+
     json statements = json::array();
     while (currLine < lines.size()) {
-        statements.push_back(statement()); 
+        std::size_t before = currLine;
+        json stmt = statement();
+        if (!stmt.is_null() && !stmt.empty()) {
+            statements.push_back(stmt);
+        }
+        if (currLine == before) currLine++;
     }
+
     json program = {
         {"type", "basic-program"},
         {"statements", statements}
     };
+
     std::ofstream output("output.json");
     output << program.dump(2) << '\n';
     return 0;
