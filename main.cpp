@@ -97,9 +97,13 @@ json expression();
 json logicalOrExpression();
 json pointerExpression();
 json unaryExpression();
-json statement();
 json parseIfStatement();
 json parseWhileStatement();
+json parseForStatement();
+json parseSubStatement();
+json parseFunctionStatement();
+json parseReturnStatement();
+json statement();
 
 json expression() {
     json condition = logicalOrExpression();
@@ -428,9 +432,7 @@ json unaryExpression() {
         };
     return makeBinaryOperation("-", zero, operand);
 }
-
 return pointerExpression();
-    return pointerExpression();
 }
 
 json multiplicativeExpression() {
@@ -841,103 +843,6 @@ json parseSimpleStatement(const std::string& src) {
     };
 }
 
-json statement() {
-    std::string line = getCurrentLine();
-    std::string trimmed = trim(line);
-
-    if (startsWithWord(trimmed, "IF")) {
-        return parseIfStatement();
-    }
-    if (startsWithWord(trimmed, "WHILE")) {
-        return parseWhileStatement();
-    }
-
-    static const std::vector<std::string> assignOps = {
-        "»>=", "«=", "»=",
-        "+=", "-=", "*=", "/=", "\\=", "^=", "&=", "|=",
-        "MOD=", "DIV=", "SHL=", "SHR=", "SAR=", "SHRLOG=", "AND=", "OR=", "XOR=",
-        "="
-    };
-
-    std::size_t assignPos = std::string::npos;
-    std::string assignOp;
-    bool inString = false;
-
-    for (std::size_t i = 0; i < trimmed.size(); ++i) {
-        if (trimmed[i] == '"') { inString = !inString; continue; }
-        if (inString) continue;
-
-        for (const std::string& op : assignOps) {
-            if (trimmed.compare(i, op.size(), op) != 0) continue;
-
-            if (op == "=") {
-                if (i + 1 < trimmed.size() && trimmed[i + 1] == '=') break;
-                if (i > 0 && (trimmed[i - 1] == '!' || trimmed[i - 1] == '<' ||
-                              trimmed[i - 1] == '>' || trimmed[i - 1] == '=')) break;
-            }
-            assignPos = i;
-            assignOp = op;
-            break;
-        }
-        if (assignPos != std::string::npos) break;
-    }
-
-    if (assignPos == std::string::npos) {
-        text = trimmed;
-        pos = 0;
-        json expr = expression();
-        if (expr.is_null() || expr.empty()){
-        currLine++;
-        return json();
-    }
-        currLine++;
-        return {
-            {"type", "expression-statement"},
-            {"expression", expr}
-        };
-    }
-
-    std::string varName = trim(trimmed.substr(0, assignPos));
-    if (startsWithWord(varName, "LET")) {
-        varName = trim(varName.substr(3));
-    }
-
-    text = trim(trimmed.substr(assignPos + assignOp.size()));
-    pos = 0;
-    json expr = expression();
-    if (expr.is_null() || expr.empty()){
-        currLine++;
-        return json();
-    }
-    currLine++;
-    std::string exprType = typeOf(expr);
-    variables[varName] = exprType;
-
-    std::string assignType = "assignment";
-    if (assignOp == "+=") assignType = "assignment-sum";
-    else if (assignOp == "-=") assignType = "assignment-difference";
-    else if (assignOp == "*=") assignType = "assignment-product";
-    else if (assignOp == "/=") assignType = "assignment-quotient";
-    else if (assignOp == "\\=" || assignOp == "DIV=") assignType = "assignment-integer-quotient";
-    else if (assignOp == "MOD=") assignType = "assignment-modulo";
-    else if (assignOp == "^=") assignType = "assignment-power";
-    else if (assignOp == "&=" || assignOp == "AND=") assignType = "assignment-bitwise-and";
-    else if (assignOp == "|=" || assignOp == "OR=") assignType = "assignment-bitwise-or";
-    else if (assignOp == "XOR=") assignType = "assignment-bitwise-xor";
-    else if (assignOp == "«=" || assignOp == "SHL=") assignType = "assignment-bitwise-shift-left";
-    else if (assignOp == "»=" || assignOp == "SHR=" || assignOp == "SAR=")
-        assignType = "assignment-arithmetic-bitwise-shift-right";
-    else if (assignOp == "»>=" || assignOp == "SHRLOG=")
-        assignType = "assignment-logic-bitwise-shift-right";
-
-    return {
-        {"type", assignType},
-        {"assignment-type", exprType},
-        {"variable", varName},
-        {"expression", expr}
-    };
-}
-
 json parseIfStatement() {
     std::string line = trim(getCurrentLine());
     std::size_t thenPos = std::string::npos;
@@ -1061,10 +966,351 @@ json parseWhileStatement() {
     };
 }
 
+json parseForStatement() {
+    std::string line = trim(getCurrentLine());
+    std::string rest = trim(line.substr(3));
+
+    std::size_t eq = rest.find('=');
+    if (eq == std::string::npos) { currLine++; return json(); }
+
+    std::string idxName = trim(rest.substr(0, eq));
+    std::string afterEq = trim(rest.substr(eq + 1));
+
+    std::string upperAfter = toUpper(afterEq);
+    std::size_t toPos = upperAfter.find(" TO ");
+    if (toPos == std::string::npos) toPos = upperAfter.find(" TO");
+    if (toPos == std::string::npos) { currLine++; return json(); }
+
+    std::string initStr = trim(afterEq.substr(0, toPos));
+    std::string endPart = trim(afterEq.substr(toPos + 3));
+
+    std::string stepStr = "1";
+    std::string upperEnd = toUpper(endPart);
+    std::size_t stepPos = upperEnd.find(" STEP ");
+    if (stepPos == std::string::npos) stepPos = upperEnd.find(" STEP");
+    if (stepPos != std::string::npos) {
+        stepStr = trim(endPart.substr(stepPos + 5));
+        endPart = trim(endPart.substr(0, stepPos));
+    }
+
+    text = initStr; pos = 0;
+    json initExpr = expression();
+    variables[idxName] = typeOf(initExpr);
+
+    text = endPart; pos = 0;
+    json endExpr = expression();
+
+    json loopIndex = {
+        {"type", "variable-reference"},
+        {"variable-name", idxName},
+        {"variable-type", variables[idxName]},
+        {"variable-usage", "lvalue"}
+    };
+
+    json initAssign = {
+        {"type", "assignment"},
+        {"assignment-type", typeOf(initExpr)},
+        {"variable", idxName},
+        {"expression", initExpr}
+    };
+
+    json indexForCond = {
+        {"type", "variable-reference"},
+        {"variable-name", idxName},
+        {"variable-type", variables[idxName]},
+        {"variable-usage", "rvalue"}
+    };
+    json endCond = makeBinaryOperation("<=", indexForCond, endExpr);
+
+    json stepExpr;
+    if (stepStr == "1") {
+        stepExpr = {{"type","literal-constant"},{"constant-type","integer"},{"constant-value",1}};
+    } else {
+        text = stepStr; pos = 0;
+        stepExpr = expression();
+    }
+    json passNext = {
+        {"type", "assignment-sum"},
+        {"assignment-type", typeOf(stepExpr)},
+        {"variable", idxName},
+        {"expression", stepExpr}
+    };
+
+    json body = json::array();
+    currLine++;
+    while (currLine < lines.size()) {
+        std::string s = trim(getCurrentLine());
+        std::string u = toUpper(s);
+        if (u.rfind("NEXT", 0) == 0) { currLine++; break; }
+        json st = statement();
+        if (!st.is_null() && !st.empty()) body.push_back(st);
+    }
+
+    return {
+        {"type", "loop-statement"},
+        {"loop-index", loopIndex},
+        {"loop-initialization", initAssign},
+        {"end-condition", endCond},
+        {"loop-pass-to-next-iteration", passNext},
+        {"loop-body", {{"type","compound-statement"},{"statements", body}}}
+    };
+}
+
+json parseSubStatement() {
+    std::string line = trim(getCurrentLine());
+    std::string rest = trim(line.substr(3));
+
+    std::string name = rest;
+    std::vector<std::string> paramNames;
+    std::size_t lp = rest.find('(');
+    if (lp != std::string::npos) {
+        name = trim(rest.substr(0, lp));
+        std::size_t rp = rest.rfind(')');
+        std::string params = (rp != std::string::npos && rp > lp)
+            ? rest.substr(lp + 1, rp - lp - 1) : "";
+        std::size_t start = 0;
+        while (start < params.size()) {
+            std::size_t comma = params.find(',', start);
+            std::string p = trim(params.substr(start, comma == std::string::npos ? std::string::npos : comma - start));
+            if (!p.empty()) paramNames.push_back(p);
+            if (comma == std::string::npos) break;
+            start = comma + 1;
+        }
+    } else {
+        name = trim(rest);
+    }
+
+    json args = json::array();
+    for (const auto& p : paramNames) {
+        args.push_back({
+            {"type", "declarator"},
+            {"variable-type", "unknown"},
+            {"variable-name", p},
+            {"reference", false}
+        });
+    }
+
+    json body = json::array();
+    currLine++;
+    while (currLine < lines.size()) {
+        std::string s = trim(getCurrentLine());
+        std::string u = toUpper(s);
+        if (u == "END SUB" || u == "ENDSUB") { currLine++; break; }
+        json st = statement();
+        if (!st.is_null() && !st.empty()) body.push_back(st);
+    }
+
+    return {
+        {"type", "subroutine-declaration"},
+        {"subroutine-name", name},
+        {"result-type", "void"},
+        {"arguments-declarators", args},
+        {"constant-section", json::array()},
+        {"type-section", json::array()},
+        {"variables-section", json::array()},
+        {"subroutines-section", json::array()},
+        {"subroutine-body", {{"type","compound-statement"},{"statements", body}}}
+    };
+}
+
+json parseFunctionStatement() {
+    std::string line = trim(getCurrentLine());
+    std::string rest = trim(line.substr(8));
+
+    std::string name = rest;
+    std::vector<std::string> paramNames;
+    std::size_t lp = rest.find('(');
+    if (lp != std::string::npos) {
+        name = trim(rest.substr(0, lp));
+        std::size_t rp = rest.rfind(')');
+        std::string params = (rp != std::string::npos && rp > lp)
+            ? rest.substr(lp + 1, rp - lp - 1) : "";
+        std::size_t start = 0;
+        while (start < params.size()) {
+            std::size_t comma = params.find(',', start);
+            std::string p = trim(params.substr(start, comma == std::string::npos ? std::string::npos : comma - start));
+            if (!p.empty()) paramNames.push_back(p);
+            if (comma == std::string::npos) break;
+            start = comma + 1;
+        }
+    } else {
+        name = trim(rest);
+    }
+
+    json args = json::array();
+    for (const auto& p : paramNames) {
+        args.push_back({
+            {"type", "declarator"},
+            {"variable-type", "unknown"},
+            {"variable-name", p},
+            {"reference", false}
+        });
+    }
+
+    json body = json::array();
+    currLine++;
+    while (currLine < lines.size()) {
+        std::string s = trim(getCurrentLine());
+        std::string u = toUpper(s);
+        if (u == "END FUNCTION" || u == "ENDFUNCTION") { currLine++; break; }
+        json st = statement();
+        if (!st.is_null() && !st.empty()) body.push_back(st);
+    }
+
+    std::string fnResultType = "unknown";
+    for (const auto& st : body) {
+        if (st.is_object() &&
+            st.contains("type") && st["type"] == "return-statement" &&
+            st.contains("expression") && !st["expression"].is_null()) {
+            fnResultType = typeOf(st["expression"]);
+        }
+    }
+
+    return {
+        {"type", "subroutine-declaration"},
+        {"subroutine-name", name},
+        {"result-type", fnResultType},
+        {"arguments-declarators", args},
+        {"constant-section", json::array()},
+        {"type-section", json::array()},
+        {"variables-section", json::array()},
+        {"subroutines-section", json::array()},
+        {"subroutine-body", {{"type","compound-statement"},{"statements", body}}}
+    };
+}
+
+json parseReturnStatement() {
+    std::string line = trim(getCurrentLine());
+    std::string rest = trim(line.substr(6));
+
+    json expr = json();
+    if (!rest.empty()) {
+        text = rest; pos = 0;
+        expr = expression();
+    }
+
+    currLine++;
+    return {
+        {"type", "return-statement"},
+        {"expression", expr},
+        {"the-last-statement", true}
+    };
+}
+
+json statement() {
+    std::string line = getCurrentLine();
+    std::string trimmed = trim(line);
+
+    if (startsWithWord(trimmed, "IF")) {
+        return parseIfStatement();
+    }
+    if (startsWithWord(trimmed, "WHILE")) {
+        return parseWhileStatement();
+    }
+    if (startsWithWord(trimmed, "FOR")){
+        return parseForStatement();
+    }
+    if (startsWithWord(trimmed, "SUB")){
+        return parseSubStatement();
+    }
+    if (startsWithWord(trimmed, "FUNCTION")){
+        return parseFunctionStatement();
+    }
+    if (startsWithWord(trimmed, "RETURN")){
+        return parseReturnStatement();
+    }
+
+    static const std::vector<std::string> assignOps = {
+        "»>=", "«=", "»=",
+        "+=", "-=", "*=", "/=", "\\=", "^=", "&=", "|=",
+        "MOD=", "DIV=", "SHL=", "SHR=", "SAR=", "SHRLOG=", "AND=", "OR=", "XOR=",
+        "="
+    };
+
+    std::size_t assignPos = std::string::npos;
+    std::string assignOp;
+    bool inString = false;
+
+    for (std::size_t i = 0; i < trimmed.size(); ++i) {
+        if (trimmed[i] == '"') { inString = !inString; continue; }
+        if (inString) continue;
+
+        for (const std::string& op : assignOps) {
+            if (trimmed.compare(i, op.size(), op) != 0) continue;
+
+            if (op == "=") {
+                if (i + 1 < trimmed.size() && trimmed[i + 1] == '=') break;
+                if (i > 0 && (trimmed[i - 1] == '!' || trimmed[i - 1] == '<' ||
+                              trimmed[i - 1] == '>' || trimmed[i - 1] == '=')) break;
+            }
+            assignPos = i;
+            assignOp = op;
+            break;
+        }
+        if (assignPos != std::string::npos) break;
+    }
+
+    if (assignPos == std::string::npos) {
+        text = trimmed;
+        pos = 0;
+        json expr = expression();
+        if (expr.is_null() || expr.empty()){
+        currLine++;
+        return json();
+    }
+        currLine++;
+        return {
+            {"type", "expression-statement"},
+            {"expression", expr}
+        };
+    }
+
+    std::string varName = trim(trimmed.substr(0, assignPos));
+    if (startsWithWord(varName, "LET")) {
+        varName = trim(varName.substr(3));
+    }
+
+    text = trim(trimmed.substr(assignPos + assignOp.size()));
+    pos = 0;
+    json expr = expression();
+    if (expr.is_null() || expr.empty()){
+        currLine++;
+        return json();
+    }
+    currLine++;
+    std::string exprType = typeOf(expr);
+    variables[varName] = exprType;
+
+    std::string assignType = "assignment";
+    if (assignOp == "+=") assignType = "assignment-sum";
+    else if (assignOp == "-=") assignType = "assignment-difference";
+    else if (assignOp == "*=") assignType = "assignment-product";
+    else if (assignOp == "/=") assignType = "assignment-quotient";
+    else if (assignOp == "\\=" || assignOp == "DIV=") assignType = "assignment-integer-quotient";
+    else if (assignOp == "MOD=") assignType = "assignment-modulo";
+    else if (assignOp == "^=") assignType = "assignment-power";
+    else if (assignOp == "&=" || assignOp == "AND=") assignType = "assignment-bitwise-and";
+    else if (assignOp == "|=" || assignOp == "OR=") assignType = "assignment-bitwise-or";
+    else if (assignOp == "XOR=") assignType = "assignment-bitwise-xor";
+    else if (assignOp == "«=" || assignOp == "SHL=") assignType = "assignment-bitwise-shift-left";
+    else if (assignOp == "»=" || assignOp == "SHR=" || assignOp == "SAR=")
+        assignType = "assignment-arithmetic-bitwise-shift-right";
+    else if (assignOp == "»>=" || assignOp == "SHRLOG=")
+        assignType = "assignment-logic-bitwise-shift-right";
+
+    return {
+        {"type", assignType},
+        {"assignment-type", exprType},
+        {"variable", varName},
+        {"expression", expr}
+    };
+}
+
 int main(int argc, char* argv[]) {
     if (argc < 2) return 1;
 
     std::ifstream input(argv[1]);
+    if (!input) return 1;
     std::string line;
     while (std::getline(input, line)) {
         std::size_t first = line.find_first_not_of(" \t\r\n");
