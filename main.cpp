@@ -1,6 +1,4 @@
-#include <filesystem>
 #include <fstream>
-#include <iostream>
 #include <string>
 #include <vector>
 #include <cctype>
@@ -46,7 +44,7 @@ bool startsWithWord(const std::string& s, const std::string& word) {
 void spaces() {
     while (pos < text.size() &&
            (text[pos] == ' ' || text[pos] == '\n' || text[pos] == '\r' ||
-            text[pos] == '\n'))
+            text[pos] == '\t'))
         ++pos;
 }
 
@@ -63,6 +61,7 @@ std::string typeOf(const json& value) {
             auto it = variables.find(value["variable-name"].get<std::string>());
             if (it != variables.end()) return it->second;
         }
+        return "unknown";
     }
     if (value.contains("constant-type") && value["constant-type"].is_string())
         return value["constant-type"].get<std::string>();
