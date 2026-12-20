@@ -1291,10 +1291,10 @@ json statement() {
     else if (assignOp == "&=" || assignOp == "AND=") assignType = "assignment-bitwise-and";
     else if (assignOp == "|=" || assignOp == "OR=") assignType = "assignment-bitwise-or";
     else if (assignOp == "XOR=") assignType = "assignment-bitwise-xor";
-    else if (assignOp == "«=" || assignOp == "SHL=") assignType = "assignment-bitwise-shift-left";
-    else if (assignOp == "»=" || assignOp == "SHR=" || assignOp == "SAR=")
+    else if (assignOp == "<<=" || assignOp == "SHL=") assignType = "assignment-bitwise-shift-left";
+    else if (assignOp == ">>=" || assignOp == "SHR=" || assignOp == "SAR=")
         assignType = "assignment-arithmetic-bitwise-shift-right";
-    else if (assignOp == "»>=" || assignOp == "SHRLOG=")
+    else if (assignOp == ">>>=" || assignOp == "SHRLOG=")
         assignType = "assignment-logic-bitwise-shift-right";
 
     return {
